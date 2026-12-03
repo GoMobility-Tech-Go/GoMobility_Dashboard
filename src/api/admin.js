@@ -126,8 +126,9 @@ export const toggleCampaign = (key, is_enabled) =>
   api.patch(`/notifications/admin/campaigns/${key}/toggle`, { is_enabled });
 export const updateCampaignMessage = (key, title, body) =>
   api.patch(`/notifications/admin/campaigns/${key}/message`, { title, body });
-export const runCampaignNow = (key) =>
-  api.post(`/notifications/admin/campaigns/${key}/run-now`);
+// force: admin confirmed "send anyway" after a 409 (not today's day / already sent in 20 h)
+export const runCampaignNow = (key, force = false) =>
+  api.post(`/notifications/admin/campaigns/${key}/run-now`, force ? { force: true } : {});
 
 // Send history
 export const getNotificationHistory = (params = {}) =>

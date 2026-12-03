@@ -45,9 +45,14 @@ const AUDIENCES = [
   { value:"new_user_no_ride",      label:"New Users — No Ride",          icon:"🆕", group:"Passengers", desc:"Joined 1–3 days ago, 0 rides" },
   { value:"all_drivers",           label:"All Drivers",                  icon:"🚗", group:"Drivers",    desc:"Every registered driver" },
   { value:"active_drivers",        label:"Online Drivers (now)",         icon:"🟢", group:"Drivers",    desc:"Currently online" },
-  { value:"driver_offline_10d",    label:"Inactive Drivers (10d+)",      icon:"🔴", group:"Drivers",    desc:"Offline for 10+ days" },
+  // Offline groups by last app activity, verified drivers only (backend: notif_driver_audience_v2)
+  { value:"driver_offline_2d",     label:"Inactive Drivers (2–5 days)",  icon:"🟡", group:"Drivers",    desc:"Verified, no app activity for 2–5 days" },
+  { value:"driver_offline_5d",     label:"Inactive Drivers (5–10 days)", icon:"🟠", group:"Drivers",    desc:"Verified, no app activity for 5–10 days" },
+  { value:"driver_offline_10d",    label:"Inactive Drivers (10–30 days)",icon:"🔴", group:"Drivers",    desc:"Verified, no app activity for 10–30 days" },
+  { value:"driver_offline_30d",    label:"Inactive Drivers (30+ days)",  icon:"⚫", group:"Drivers",    desc:"Verified, inactive 30+ days or never online" },
+  { value:"driver_kyc_rejected",   label:"Drivers — KYC Rejected",       icon:"❌", group:"Drivers",    desc:"A document was rejected, needs re-upload" },
   { value:"driver_no_docs",              label:"Drivers — No Docs",              icon:"📄", group:"Drivers",    desc:"0 documents uploaded" },
-  { value:"driver_partial_kyc",          label:"Drivers — Partial KYC",          icon:"⏳", group:"Drivers",    desc:"KYC started but incomplete" },
+  { value:"driver_partial_kyc",          label:"Drivers — Partial KYC",          icon:"⏳", group:"Drivers",    desc:"KYC in progress (not rejected / suspended)" },
   { value:"outdated_app_ncr_drivers",    label:"NCR — Outdated App (v<1.3.3)",   icon:"📲", group:"Drivers",    desc:"NCR verified drivers on old app (~238)" },
   { value:"outdated_app_all_drivers",    label:"All India — Outdated App",        icon:"📲", group:"Drivers",    desc:"All verified drivers on old app (~289)" },
 ];
@@ -811,14 +816,32 @@ const CampaignCard = ({
               </div>
             </div>
           ) : (
+            // Weekly calendar ON → show what the next run will really send; the DB text is only
+            // the fallback (used if the calendar is turned OFF).
             <div style={{ background:"rgba(255,255,255,0.03)", border:"1px solid rgba(255,255,255,0.06)", borderRadius:9, padding:"9px 12px", marginBottom:10 }}>
-              <div style={{ fontSize:12, fontWeight:600, color:"rgba(255,255,255,0.75)", marginBottom:3 }}>{c.title}</div>
-              <div style={{ fontSize:11, color:"rgba(255,255,255,0.4)", lineHeight:1.4 }}>{c.body}</div>
+              {c.schedule?.calendar_managed && (
+                <div style={{ fontSize:9, color:"rgba(212,175,55,0.6)", textTransform:"uppercase", letterSpacing:"0.8px", marginBottom:4 }}>
+                  Next send · weekly calendar
+                </div>
+              )}
+              <div style={{ fontSize:12, fontWeight:600, color:"rgba(255,255,255,0.75)", marginBottom:3 }}>
+                {c.schedule?.calendar_managed ? c.schedule.next_message?.title : c.title}
+              </div>
+              <div style={{ fontSize:11, color:"rgba(255,255,255,0.4)", lineHeight:1.4 }}>
+                {c.schedule?.calendar_managed ? c.schedule.next_message?.body : c.body}
+              </div>
             </div>
           )}
 
-          <div style={{ display:"flex", alignItems:"center", gap:14, fontSize:10, color:"rgba(255,255,255,0.3)" }}>
-            <span>⏱ {SCHEDULE_LABEL[c.schedule_type] || c.schedule_type}</span>
+          {c.schedule?.blocked_reason && (
+            <div style={{ fontSize:10, color:"#f59e0b", marginBottom:6 }}>⚠ Not running: {c.schedule.blocked_reason}</div>
+          )}
+
+          <div style={{ display:"flex", alignItems:"center", gap:14, fontSize:10, color:"rgba(255,255,255,0.3)", flexWrap:"wrap" }}>
+            <span>⏱ {c.schedule?.days ? `${c.schedule.days.join(", ")} · 9 AM` : (SCHEDULE_LABEL[c.schedule_type] || c.schedule_type)}</span>
+            {c.schedule?.next_run && (
+              <span style={{ color:"rgba(212,175,55,0.7)" }}>Next: {c.schedule.next_run.day} {c.schedule.next_run.date}</span>
+            )}
             {c.last_run_at ? (
               <>
                 <span>Last: {fmtRelative(c.last_run_at)}</span>
@@ -842,7 +865,8 @@ const CampaignCard = ({
             }
           </button>
           {!isEditing && (
-            <button onClick={() => onEdit(c)} title="Edit message"
+            <button onClick={() => onEdit(c)}
+              title={c.schedule?.calendar_managed ? "Edit fallback message (weekly calendar text is sent while the calendar is ON)" : "Edit message"}
               style={{ width:30, height:30, background:"rgba(255,255,255,0.05)", border:"1px solid rgba(255,255,255,0.1)", borderRadius:7, cursor:"pointer", display:"flex", alignItems:"center", justifyContent:"center" }}>
               <Edit2 size={13} color="rgba(255,255,255,0.5)"/>
             </button>
@@ -891,17 +915,34 @@ function AutomatedTab({ showToast }) {
     }
   };
 
+  // Backend applies the same rules as the 9 AM cron. 409 = blocked: show why; if it's forceable
+  // (not this campaign's day / already sent in the last 20 h) offer "Send anyway?".
   const handleRunNow = async (key) => {
     if (!window.confirm(`Run "${key}" campaign now?`)) return;
     setRunning(p => ({ ...p, [key]: true }));
+    const sentToast = (r) => {
+      const d = r.data?.data;
+      const s = (d?.passengers?.sent||0) + (d?.drivers?.sent||0);
+      const f = (d?.passengers?.failed||0) + (d?.drivers?.failed||0);
+      showToast(`✅ Sent "${d?.message?.title || key}" — ${s} devices notified${f ? `, ${f} failed` : ""}.`);
+    };
     try {
-      const r  = await runCampaignNow(key);
-      const d  = r.data?.data;
-      const s  = (d?.passengers?.sent||0) + (d?.drivers?.sent||0);
-      showToast(`✅ Campaign sent! ${s} devices notified.`);
+      sentToast(await runCampaignNow(key));
       load();
-    } catch {
-      showToast("Failed to run campaign.", "error");
+    } catch (err) {
+      const res = err.response?.data;
+      if (err.response?.status === 409 && res?.forceable) {
+        if (window.confirm(`${res.message}.\n\nSend anyway?`)) {
+          try {
+            sentToast(await runCampaignNow(key, true));
+            load();
+          } catch (e2) {
+            showToast(e2.response?.data?.message || "Failed to run campaign.", "error");
+          }
+        }
+      } else {
+        showToast(res?.message || "Failed to run campaign.", "error");
+      }
     } finally {
       setRunning(p => ({ ...p, [key]: false }));
     }
@@ -914,9 +955,10 @@ function AutomatedTab({ showToast }) {
     if (!editTitle.trim() || !editBody.trim()) { showToast("Title and body are required.", "error"); return; }
     setSaving(true);
     try {
-      await updateCampaignMessage(editing, editTitle, editBody);
-      setCampaigns(cs => cs.map(c => c.key===editing ? { ...c, title:editTitle, body:editBody } : c));
-      showToast("Message updated.");
+      const r = await updateCampaignMessage(editing, editTitle, editBody);
+      setCampaigns(cs => cs.map(c => c.key===editing ? { ...c, title:editTitle, body:editBody, ...(r.data?.data?.schedule && { schedule: r.data.data.schedule }) } : c));
+      // Backend `note`: the weekly calendar's text is what goes out while it's ON.
+      showToast(r.data?.note || "Message updated.");
       cancelEdit();
     } catch {
       showToast("Failed to save.", "error");
