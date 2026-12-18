@@ -112,6 +112,10 @@ export default function CrmJourneyDetailPage() {
   }, [fn, sendNodes, dry]);
   const statePie = useMemo(() => Object.entries(fn?.states || {}).filter(([, v]) => v > 0)
     .map(([s, v]) => ({ name: statusLabel(s), value: v, color: STATE_COLOR[s] || COLORS.gray })), [fn]);
+  // A/B test — per-variant conversion (backend funnel.variants). Khaali {} = koi experiment nahi chala → card chhupa.
+  const variantRows = useMemo(() => Object.entries(fn?.variants || {})
+    .map(([label, v]) => ({ label, entered: v.entered, goalWithin: v.goalWithin, conversion: v.conversion, pct: v.conversion == null ? 0 : +(v.conversion * 100).toFixed(1) })), [fn]);
+  const bestVariant = useMemo(() => variantRows.reduce((best, r) => (r.conversion != null && (!best || r.conversion > best.conversion) ? r : best), null), [variantRows]);
 
   async function toggle() {
     if (!window.confirm(d.enabled ? "Pause this journey?" : "Turn this journey on?")) return;
@@ -219,6 +223,40 @@ export default function CrmJourneyDetailPage() {
                     <Legend items={statePie} />
                   </>
                 )}
+              </ChartCard>
+            </div>
+          )}
+
+          {variantRows.length > 0 && (
+            <div style={{ marginBottom: 16 }}>
+              <ChartCard title="A/B Test — conversion by version" subtitle={`Last ${days} days · each person always sees the same version`}>
+                <ResponsiveContainer width="100%" height={Math.max(120, variantRows.length * 54)}>
+                  <BarChart data={variantRows} layout="vertical" barSize={26}>
+                    <CartesianGrid strokeDasharray="3 3" stroke={gridStroke} horizontal={false} />
+                    <XAxis type="number" tick={axisTick} axisLine={false} tickLine={false} unit="%" allowDecimals={false} domain={[0, "dataMax"]} />
+                    <YAxis type="category" dataKey="label" tick={{ ...axisTick, fill: "rgba(255,255,255,0.65)", fontSize: 11 }} axisLine={false} tickLine={false} width={96} />
+                    <Tooltip content={<ChartTooltip />} cursor={{ fill: "rgba(212,175,55,0.05)" }} />
+                    <Bar dataKey="pct" name="Conversion %" radius={[0, 6, 6, 0]}>
+                      {variantRows.map((x) => <Cell key={x.label} fill={bestVariant && x.label === bestVariant.label ? COLORS.green : COLORS.gold} />)}
+                      <LabelList dataKey="pct" position="right" formatter={(v) => `${v}%`} style={{ fill: "rgba(255,255,255,0.7)", fontSize: 11 }} />
+                    </Bar>
+                  </BarChart>
+                </ResponsiveContainer>
+                <table className="gm-table" style={{ marginTop: 10 }}>
+                  <thead><tr><th>Version</th><th>Entered</th><th>Goal met</th><th>Conversion</th><th></th></tr></thead>
+                  <tbody>
+                    {variantRows.map((r) => (
+                      <tr key={r.label}>
+                        <td><b>{r.label}</b></td>
+                        <td>{num(r.entered)}</td>
+                        <td>{num(r.goalWithin)}</td>
+                        <td>{pct(r.conversion)}</td>
+                        <td>{bestVariant && r.label === bestVariant.label && r.entered > 0 && <Pill tone="green">Winning</Pill>}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+                <div style={{ marginTop: 8 }}><Hint>Each person always sees the same version. Pick the winner, make it the step's main message, and remove the test.</Hint></div>
               </ChartCard>
             </div>
           )}
