@@ -128,11 +128,48 @@ const RideDetailModal = ({ ride, onClose }) => {
     { key:"cancelled",       label:"Cancelled",        ts: ride.cancelled_at,         color:"#f87171" },
   ].filter(s => s.ts);
 
-  const baseFare  = ride.base_fare       ?? ride.estimated_fare ?? null;
-  const surgeAmt  = ride.surge_amount    ?? ride.surge_fare     ?? null;
-  const discount  = ride.discount_amount ?? null;
-  const gst       = ride.gst_amount      ?? null;
-  const finalFare = ride.final_fare      ?? null;
+  // ── Fare breakdown from the stored ride columns (pg numerics arrive as strings) ──
+  // The backend's stored totals are the truth; the lines below are arranged so they always add
+  // up to them, whichever way the discount was applied (some rides take it off the fare before
+  // GST, others after GST).
+  const num  = (v) => (v == null || v === "" ? null : Number(v));
+  const nz   = (v) => Number(v || 0);
+  const isCancelled = ride.status === "cancelled";
+  const components = [
+    ["Base fare",            ride.base_fare],
+    ["Distance fare",        ride.distance_fare],
+    ["Time fare",            ride.time_fare],
+    ["Night fare",           ride.night_fare_component],
+    ["Waiting charges",      ride.waiting_charges],
+    ["Traffic compensation", ride.traffic_compensation],
+    ["Pickup compensation",  ride.pickup_compensation],
+    ["Zone entry fee",       ride.zone_entry_fee],
+    ["Toll",                 ride.toll_fee],
+    ["Dead mileage",         ride.dead_mileage_comp],
+  ].filter(([, v]) => nz(v) !== 0);
+  const componentSum  = components.reduce((s, [, v]) => s + nz(v), 0);
+  const fareBeforeGst = num(ride.fare_before_gst);
+  const hasGstModel   = fareBeforeGst != null;   // slab / newer rides; older rides lack these columns
+  // Signed gaps between stored totals. Not every pricing step has its own column (peak / minimum-
+  // fare multipliers, some fees), so whatever the stored total differs by is shown as one line.
+  //   fareAdjust < 0 → discount taken off the fare · > 0 → raised (peak / minimum fare)
+  const fareAdjust    = hasGstModel ? fareBeforeGst - componentSum : 0;
+  const grossTotal    = hasGstModel ? fareBeforeGst + nz(ride.gst_on_fare) + nz(ride.convenience_fee) + nz(ride.gst_on_conv_fee) : null;
+  const carryover     = nz(ride.carryover_dues_amount);
+  const estimated     = num(ride.estimated_fare);
+  //   postAdjust < 0 → discount after GST · > 0 → other charges after GST
+  const postAdjust    = hasGstModel && estimated != null ? estimated - (grossTotal + carryover) : -nz(ride.discount_amount);
+  const discountParts = [
+    ["Coupon / First ride free", ride.coupon_discount],
+    ["Subscription",             ride.subscription_discount],
+    ["Other discount",           ride.discount_amount],
+  ].filter(([, v]) => nz(v) > 0);
+  const charged = num(ride.final_fare) ?? (nz(ride.passenger_total) > 0 ? num(ride.passenger_total) : null);
+  const cancellationFee = isCancelled && nz(ride.passenger_total) > 0 ? num(ride.passenger_total) : null;
+  const fmtPaise = (v) => (v == null ? "—" : "₹" + Number(v).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 }));
+  // Payment status that means something for a cancelled ride with nothing to collect.
+  const rawPayStatus = ride.ride_payment_status || ride.payment_status || null;
+  const payStatus = isCancelled && !cancellationFee && (rawPayStatus === "pending" || !rawPayStatus) ? "not_charged" : rawPayStatus;
 
   const rating = ride.driver_rating ?? ride.passenger_rating_to_driver ?? ride.rating ?? null;
   const cancelReason = ride.cancellation_reason ?? ride.cancel_reason ?? ride.cancelled_reason ?? null;
@@ -200,17 +237,54 @@ const RideDetailModal = ({ ride, onClose }) => {
             </div>
             <div style={{ padding:"12px 16px" }}>
               {[
-                baseFare  != null ? ["Base Fare",       fmtRupee(baseFare),  false] : null,
-                surgeAmt  != null ? ["Surge",           `+${fmtRupee(surgeAmt)}`, false] : null,
-                discount  != null ? ["Discount",        `-${fmtRupee(discount)}`, false] : null,
-                gst       != null ? ["GST",             `+${fmtRupee(gst)}`, false] : null,
-                ["Final Fare", fmtRupee(finalFare), true],
-              ].filter(Boolean).map(([label, val, bold]) => (
-                <div key={label} style={{ display:"flex", justifyContent:"space-between", alignItems:"center", padding:"6px 0", borderBottom:bold?"1px solid rgba(212,175,55,0.1)":"none", marginBottom:bold?4:0 }}>
-                  <span style={{ fontSize:13, color:bold?"rgba(255,255,255,0.7)":"rgba(255,255,255,0.45)" }}>{label}</span>
-                  <span style={{ fontSize:bold?17:13, fontWeight:bold?700:500, color:bold?"#D4AF37":"rgba(255,255,255,0.6)" }}>{val}</span>
+                // [label, value, kind]  kind: "line" | "sub" (subtotal) | "total" | "note"
+                ...components.map(([l, v]) => [l, fmtPaise(v), "line"]),
+                fareAdjust <= -0.005 ? ["Discount on fare", `−${fmtPaise(-fareAdjust)}`, "line"] : null,
+                fareAdjust >= 0.005 ? ["Adjustment (peak / minimum fare)", `+${fmtPaise(fareAdjust)}`, "line"] : null,
+                hasGstModel ? ["Fare (before GST)", fmtPaise(fareBeforeGst), "sub"] : null,
+                hasGstModel && nz(ride.gst_on_fare) ? ["GST on fare", `+${fmtPaise(ride.gst_on_fare)}`, "line"] : null,
+                hasGstModel && nz(ride.convenience_fee) ? ["Convenience fee", `+${fmtPaise(ride.convenience_fee)}`, "line"] : null,
+                hasGstModel && nz(ride.gst_on_conv_fee) ? ["GST on convenience fee", `+${fmtPaise(ride.gst_on_conv_fee)}`, "line"] : null,
+                hasGstModel ? ["Total", fmtPaise(grossTotal), "sub"] : null,
+                postAdjust <= -0.005 ? ["Discount", `−${fmtPaise(-postAdjust)}`, "line"] : null,
+                postAdjust >= 0.005 ? ["Other charges", `+${fmtPaise(postAdjust)}`, "line"] : null,
+                carryover ? ["Old dues added", `+${fmtPaise(carryover)}`, "line"] : null,
+                nz(ride.surge_multiplier) > 1 ? ["Surge", `${Number(ride.surge_multiplier).toFixed(2)}x (included above)`, "note"] : null,
+                ["Estimated fare", fmtPaise(estimated), isCancelled || charged == null ? "total" : "sub"],
+                isCancelled
+                  ? ["Charged", cancellationFee ? `${fmtPaise(cancellationFee)} (cancellation fee)` : "₹0.00 — not charged", "total"]
+                  : charged != null ? ["Final fare (charged)", fmtPaise(charged), "total"] : null,
+                nz(ride.tip_amount) ? ["Tip", `+${fmtPaise(ride.tip_amount)}`, "line"] : null,
+              ].filter(Boolean).map(([label, val, kind]) => {
+                const bold = kind === "total";
+                return (
+                  <div key={label} style={{ display:"flex", justifyContent:"space-between", alignItems:"center", padding:"6px 0", borderTop: kind === "sub" || bold ? "1px solid rgba(212,175,55,0.1)" : "none", marginTop: kind === "sub" || bold ? 4 : 0 }}>
+                    <span style={{ fontSize:13, color:bold?"rgba(255,255,255,0.7)":kind==="sub"?"rgba(255,255,255,0.6)":"rgba(255,255,255,0.45)" }}>{label}</span>
+                    <span style={{ fontSize:bold?16:13, fontWeight:bold||kind==="sub"?700:500, color:bold?"#D4AF37":"rgba(255,255,255,0.6)" }}>{val}</span>
+                  </div>
+                );
+              })}
+              {discountParts.length > 0 && (
+                <div style={{ fontSize:11, color:"rgba(255,255,255,0.35)", marginTop:6 }}>
+                  Discounts on this ride: {discountParts.map(([l, v]) => `${l} ${fmtPaise(v)}`).join(" · ")}
                 </div>
-              ))}
+              )}
+              {carryover > 0 && (
+                <div style={{ fontSize:11, color:"rgba(255,255,255,0.35)", marginTop:4 }}>
+                  Old dues = unpaid amount from an earlier ride{isCancelled ? " — this ride was cancelled, so the dues stay pending for the next ride." : "."}
+                </div>
+              )}
+              {(ride.driver_earnings_est != null || ride.driver_net_earnings != null) && (
+                <div style={{ display:"flex", justifyContent:"space-between", fontSize:12, color:"rgba(255,255,255,0.45)", marginTop:10, paddingTop:8, borderTop:"1px dashed rgba(255,255,255,0.08)" }}>
+                  <span>Driver earnings {ride.driver_net_earnings != null ? "(net)" : "(estimated)"}</span>
+                  <span>{fmtPaise(ride.driver_net_earnings ?? ride.driver_earnings_est)}</span>
+                </div>
+              )}
+              {ride.pricing_engine && (
+                <div style={{ fontSize:10, color:"rgba(255,255,255,0.25)", marginTop:6 }}>
+                  Pricing: {ride.pricing_engine}{ride.locked_is_peak || ride.is_peak ? " · peak" : ""}{ride.locked_is_night ? " · night" : ""} · surge {Number(ride.surge_multiplier || 1).toFixed(2)}x
+                </div>
+              )}
             </div>
           </div>
 
@@ -236,11 +310,11 @@ const RideDetailModal = ({ ride, onClose }) => {
           )}
 
           {/* Payment status */}
-          {(ride.ride_payment_status || ride.payment_status) && (
+          {payStatus && (
             <div style={{ display:"flex", alignItems:"center", gap:8 }}>
               <span style={{ fontSize:12, color:"rgba(255,255,255,0.35)" }}>Payment Status:</span>
-              <span style={{ fontSize:12, fontWeight:600, textTransform:"capitalize", color:(ride.ride_payment_status||ride.payment_status)==="completed"||(ride.ride_payment_status||ride.payment_status)==="cash_collected"?"#4ade80":"#f87171" }}>
-                {(ride.ride_payment_status||ride.payment_status||"—").replace(/_/g," ")}
+              <span style={{ fontSize:12, fontWeight:600, textTransform:"capitalize", color: payStatus==="completed"||payStatus==="cash_collected" ? "#4ade80" : payStatus==="not_charged" ? "rgba(255,255,255,0.45)" : "#f87171" }}>
+                {payStatus.replace(/_/g," ")}
               </span>
             </div>
           )}
