@@ -40,8 +40,8 @@ const EMPTY = {
 };
 // Picture card: each driver's own numbers drawn as an image and attached to the message (push / WhatsApp only)
 // same banner for everyone (not per-driver numbers)
-const SAME_FOR_ALL = ["app_update_v2", "chhath_puja", "chhath_whatsapp"];
-const CARDS = [["", "No picture"], ["missed_today", "Missed rides — today"], ["missed_week", "Missed rides — today + last 7 days"], ["missed_last7", "Missed rides — last 7 days (one-off)"], ["app_update", "App update — your version → new version"], ["app_update_v2", "App update — new app banner (no version)"], ["chhath_puja", "Festival — Chhath Puja greeting (push)"], ["chhath_whatsapp", "Festival — Chhath Mahaparv (WhatsApp)"]];
+const SAME_FOR_ALL = ["app_update_v2", "chhath_puja", "chhath_whatsapp", "driver_new_year", "passenger_new_year"];
+const CARDS = [["", "No picture"], ["missed_today", "Missed rides — today"], ["missed_week", "Missed rides — today + last 7 days"], ["missed_last7", "Missed rides — last 7 days (one-off)"], ["app_update", "App update — your version → new version"], ["app_update_v2", "App update — new app banner (no version)"], ["chhath_puja", "Festival — Chhath Puja greeting (push)"], ["chhath_whatsapp", "Festival — Chhath Mahaparv (WhatsApp)"], ["driver_new_year", "New Year 2027 — Driver (Hindi banner)"], ["passenger_new_year", "New Year 2027 — Passenger (English banner)"]];
 const usesSms = (f) => f.channel === "sms" || f.fallback === "sms";
 const csv = (s) => String(s || "").split(",").map((x) => x.trim()).filter(Boolean);
 
